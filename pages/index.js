@@ -230,6 +230,15 @@ const normalizeDate = (str) => {
   const d = new Date(t);
   return isNaN(d) ? "" : toISO(d.getFullYear(), d.getMonth(), d.getDate());
 };
+// A production day can span a range (date → endDate). Every day in the range counts; no endDate = 1 day.
+const PD_MAX_SPAN = 90;
+const pdSpan = (d) => {
+  const a = normalizeDate(d.date), b = normalizeDate(d.endDate);
+  if (!a || !b || b <= a) return 1;
+  const n = Math.round((new Date(b + "T00:00:00") - new Date(a + "T00:00:00")) / 86400000) + 1;
+  return Math.max(1, Math.min(n, PD_MAX_SPAN));
+};
+const sumDays = (list) => list.reduce((t, d) => t + pdSpan(d), 0);
 const doneDays = (data) => (data.productionDays || []).filter((d) => !d.status || d.status === "Complete");
 const TBD_RX = /^(tbd|tba|to be determined)\b[\s:–—-]*(.*)$/i;
 const isTBDShown = (e) => !e.date && e.dateTBD && ["Confirmed", "Tentative", "Postponed"].includes(e.status) && e.clientVisible !== false;
@@ -243,13 +252,13 @@ function calendarEvents(data) {
     const note = d.dateNote || (date || /^(tbd|tba|to be determined)$/i.test(raw) ? "" : raw);
     const name = d.location || "";
     const region = [d.city, d.state, d.country].filter(Boolean).join(", ");
-    const key = [d.episodeId, date || "tbd", name, region, d.status || "Complete"].join("|");
+    const key = [d.episodeId, date || "tbd", d.endDate || "", name, region, d.status || "Complete"].join("|");
     if (seen.has(key)) return;
     seen.add(key);
     auto.push({
       id: "pd-" + d.id,
       title: (d.type || "Production day") + (name ? " — " + name : d.city ? " — " + d.city : ""),
-      date, endDate: "", dateTBD: !date, dateNote: !date ? note : "", type: "Shoot", status: d.status || "Complete",
+      date, endDate: date && normalizeDate(d.endDate) > date ? normalizeDate(d.endDate) : "", dateTBD: !date, dateNote: !date ? note : "", type: "Shoot", status: d.status || "Complete",
       episodeId: d.episodeId || "", location: region, notes: "", clientVisible: true, auto: true,
     });
   });
@@ -299,7 +308,7 @@ function episodeStats(ep, data) {
   return {
     interviews: data.interviews.filter((i) => i.episodeId === ep.id).length,
     supp: data.interviews.filter((i) => i.episodeId === ep.id && i.type === "Supplementary Voice").length,
-    days: days.length,
+    days: sumDays(days),
     cities: new Set(days.map((d) => d.city).filter(Boolean)).size,
     states: new Set(days.map((d) => d.state).filter(Boolean)).size,
     countries: new Set(days.map((d) => d.country).filter(Boolean)).size,
@@ -536,7 +545,7 @@ function ClientOverview({ data, openEpisode }) {
 
   const totalInterviews = data.interviews.length;
   const totalSupp = data.interviews.filter((i) => i.type === "Supplementary Voice").length;
-  const totalDays = doneDays(data).length;
+  const totalDays = sumDays(doneDays(data));
   const upcomingCount = upcomingDayCount(data);
   const cities = new Set(doneDays(data).map((d) => d.city).filter(Boolean));
   const states = new Set(doneDays(data).map((d) => d.state).filter(Boolean));
@@ -673,7 +682,7 @@ function ClientOverview({ data, openEpisode }) {
             const comp = episodeCompletion(ep);
             const accent = ep.accentColor || GOLD;
             const epInterviews = data.interviews.filter((i) => i.episodeId === ep.id).length;
-            const epDays = doneDays(data).filter((d) => d.episodeId === ep.id).length;
+            const epDays = sumDays(doneDays(data).filter((d) => d.episodeId === ep.id));
             const epLocs = new Set(doneDays(data).filter((d) => d.episodeId === ep.id).map((d) => d.location)).size;
             return (
               <button key={ep.id} onClick={() => openEpisode(ep.id)} className="card-hover" style={{ "--accent": accent, textAlign: "left", background: "var(--surface, #fff)", border: "1px solid var(--line, #E3DBC9)", borderTop: ep.coverImageUrl ? "1px solid var(--line, #E3DBC9)" : `3px solid ${accent}`, borderRadius: 14, padding: 0, display: "flex", flexDirection: "column", overflow: "hidden" }}>
@@ -824,7 +833,7 @@ function ClientEpisode({ data, ep, back }) {
       <div style={{ display: "flex", gap: 10, flexWrap: "wrap", marginBottom: 30 }}>
         <StatBlock value={interviews.length} label="Interviews" icon={Users} />
         <StatBlock value={supp} label="Supp. Voices" icon={Users} />
-        <StatBlock value={days.length} label="Production Days" icon={Calendar} />
+        <StatBlock value={sumDays(days)} label="Production Days" icon={Calendar} />
         <StatBlock value={locSet.size} label="Locations" icon={MapPin} />
         <StatBlock value={citySet.size} label="Cities" icon={MapPin} />
         <StatBlock value={countrySet.size} label="Countries" icon={Compass} />
@@ -1338,7 +1347,7 @@ function ProducerDays({ data, update }) {
   const [bulkModal, setBulkModal] = useState(false);
   const [bulkText, setBulkText] = useState("");
   const [bulkResult, setBulkResult] = useState(null);
-  const blankForm = { episodeId: data.episodes[0]?.id, date: "", city: "", state: "", country: "", location: "", type: "", status: "Complete", dateTBD: false, dateNote: "", notes: "" };
+  const blankForm = { episodeId: data.episodes[0]?.id, date: "", city: "", state: "", country: "", location: "", type: "", status: "Complete", dateTBD: false, dateNote: "", endDate: "", notes: "" };
   const [form, setForm] = useState(blankForm);
   const openAdd = () => { setEditingId(null); setForm(blankForm); setModal(true); };
   const openEdit = (id) => {
@@ -1349,7 +1358,7 @@ function ProducerDays({ data, update }) {
     setModal(true);
   };
   const save = () => {
-    const clean = form.dateTBD ? { ...form, date: "" } : { ...form, dateTBD: false, dateNote: "" };
+    const clean = form.dateTBD ? { ...form, date: "", endDate: "" } : { ...form, dateTBD: false, dateNote: "", endDate: form.endDate && form.date && form.endDate > form.date ? form.endDate : "" };
     if (editingId) {
       update({ ...data, productionDays: data.productionDays.map((d) => (d.id === editingId ? { ...d, ...clean } : d)) });
     } else {
@@ -1362,7 +1371,7 @@ function ProducerDays({ data, update }) {
   const filteredDays = data.productionDays.filter((d) => {
     if (filters.episodeId && d.episodeId !== filters.episodeId) return false;
     if (filters.status && (d.status || "Complete") !== filters.status) return false;
-    if (filters.dateFrom && (!d.date || d.date < filters.dateFrom)) return false;
+    if (filters.dateFrom && (!d.date || (d.endDate && d.endDate > d.date ? d.endDate : d.date) < filters.dateFrom)) return false;
     if (filters.dateTo && (!d.date || d.date > filters.dateTo)) return false;
     if (filters.search) {
       const s = filters.search.toLowerCase();
@@ -1379,7 +1388,10 @@ function ProducerDays({ data, update }) {
       if (/^episode$/i.test(cols[0] || "")) return; // skip header row
       const episodeId = matchEpisode(data, cols[0]);
       if (!episodeId) { skipped++; return; }
-      newDays.push({ id: uid("pd"), episodeId, date: TBD_RX.test((cols[1] || "").trim()) ? "" : (cols[1] || ""), dateTBD: TBD_RX.test((cols[1] || "").trim()), dateNote: (TBD_RX.exec((cols[1] || "").trim()) || [])[2] ? TBD_RX.exec((cols[1] || "").trim())[2].trim() : "", city: cols[2] || "", state: cols[3] || "", country: cols[4] || "", location: cols[5] || "", type: cols[6] || "", status: EVENT_STATUSES.find((t) => t.toLowerCase() === (cols[7] || "").toLowerCase()) || "Complete", notes: "" });
+      const rng = /^(.+?)\s+(?:to|through|thru|–|—)\s+(.+)$/i.exec((cols[1] || "").trim());
+      const startRaw = rng ? rng[1] : (cols[1] || ""), endRaw = (cols[8] || "").trim() || (rng ? rng[2] : "");
+      const endISO = normalizeDate(endRaw), startISO = normalizeDate(startRaw);
+      newDays.push({ id: uid("pd"), episodeId, endDate: startISO && endISO > startISO ? endISO : "", date: TBD_RX.test((cols[1] || "").trim()) ? "" : startRaw, dateTBD: TBD_RX.test((cols[1] || "").trim()), dateNote: (TBD_RX.exec((cols[1] || "").trim()) || [])[2] ? TBD_RX.exec((cols[1] || "").trim())[2].trim() : "", city: cols[2] || "", state: cols[3] || "", country: cols[4] || "", location: cols[5] || "", type: cols[6] || "", status: EVENT_STATUSES.find((t) => t.toLowerCase() === (cols[7] || "").toLowerCase()) || "Complete", notes: "" });
       added++;
     });
     update({ ...data, productionDays: [...data.productionDays, ...newDays] });
@@ -1398,19 +1410,19 @@ function ProducerDays({ data, update }) {
       </div>
       <FilterBar episodes={data.episodes} filters={filters} setFilters={setFilters} searchPlaceholder="Search city, state, country, location…" statusOptions={EVENT_STATUSES} />
       {filteredDays.length !== data.productionDays.length && <p style={{ fontSize: 11.5, color: MUTE, marginTop: -8, marginBottom: 10 }}>Showing {filteredDays.length} of {data.productionDays.length}</p>}
-      <DataTable columns={["Episode", "Date", "City", "Country", "Location", "Status"]} rows={filteredDays.map((d) => ({ id: d.id, cells: [data.episodes.find((e) => e.id === d.episodeId)?.title || "—", d.dateTBD ? "TBD" + (d.dateNote ? " (" + d.dateNote + ")" : "") : d.date, d.city, d.country, d.location, <select key="s" value={d.status || "Complete"} onChange={(e) => update({ ...data, productionDays: data.productionDays.map((x) => (x.id === d.id ? { ...x, status: e.target.value } : x)) })} style={{ fontSize: 11, padding: "3px 6px", borderRadius: 6, border: `1px solid ${EVENT_STATUS_COLOR[d.status || "Complete"] || LINE}`, color: EVENT_STATUS_COLOR[d.status || "Complete"] || INK, background: "#fff" }}>{EVENT_STATUSES.map((st) => <option key={st}>{st}</option>)}</select>] }))} onDelete={del} onEdit={openEdit} />
+      <DataTable columns={["Episode", "Date", "City", "Country", "Location", "Status"]} rows={filteredDays.map((d) => ({ id: d.id, cells: [data.episodes.find((e) => e.id === d.episodeId)?.title || "—", d.dateTBD ? "TBD" + (d.dateNote ? " (" + d.dateNote + ")" : "") : pdSpan(d) > 1 ? `${d.date} → ${d.endDate} (${pdSpan(d)} days)` : d.date, d.city, d.country, d.location, <select key="s" value={d.status || "Complete"} onChange={(e) => update({ ...data, productionDays: data.productionDays.map((x) => (x.id === d.id ? { ...x, status: e.target.value } : x)) })} style={{ fontSize: 11, padding: "3px 6px", borderRadius: 6, border: `1px solid ${EVENT_STATUS_COLOR[d.status || "Complete"] || LINE}`, color: EVENT_STATUS_COLOR[d.status || "Complete"] || INK, background: "#fff" }}>{EVENT_STATUSES.map((st) => <option key={st}>{st}</option>)}</select>] }))} onDelete={del} onEdit={openEdit} />
       {bulkModal && (
         <Modal title="Import Production Days" onClose={() => setBulkModal(false)}>
-          <button type="button" onClick={() => downloadTemplate("production-days-template.csv", ["Episode", "Date", "City", "State", "Country", "Location", "Type", "Status"], ["Episode 1", "2026-03-14", "Portland", "OR", "USA", "Community Center", "Interview", "Complete"])} style={{ fontSize: 11.5, color: GOLD, background: "none", border: "none", textDecoration: "underline", padding: 0, marginBottom: 10, display: "block" }}>
+          <button type="button" onClick={() => downloadTemplate("production-days-template.csv", ["Episode", "Date", "City", "State", "Country", "Location", "Type", "Status", "End Date"], ["Episode 1", "2026-03-14", "Portland", "OR", "USA", "Community Center", "Interview", "Complete", "2026-03-16"])} style={{ fontSize: 11.5, color: GOLD, background: "none", border: "none", textDecoration: "underline", padding: 0, marginBottom: 10, display: "block" }}>
             Download a blank CSV template
           </button>
           <p style={{ fontSize: 12, color: MUTE, marginBottom: 8 }}>
             Open that template in Excel or Google Sheets, fill in your rows, save/export as CSV, then upload it below. Columns:
           </p>
           <p className="mono" style={{ fontSize: 10.5, color: GOLD, marginBottom: 10, lineHeight: 1.6 }}>
-            Episode (title or number), Date, City, State, Country, Location, Type, Status (optional: Complete, Confirmed, Tentative, Postponed, Cancelled; blank means Complete)
+            Episode (title or number), Date, City, State, Country, Location, Type, Status (optional: Complete, Confirmed, Tentative, Postponed, Cancelled; blank means Complete), End Date (optional, for a multi-day range)
           </p>
-          <p style={{ fontSize: 11.5, color: MUTE, marginBottom: 10 }}>Only Episode is required. If a date isn't set yet, type TBD in the Date column (add rough timing after a dash, like TBD - early November). Header row is fine, it's skipped automatically.</p>
+          <p style={{ fontSize: 11.5, color: MUTE, marginBottom: 10 }}>Only Episode is required. If a date isn't set yet, type TBD in the Date column (add rough timing after a dash, like TBD - early November). For a multi-day shoot, fill End Date (last column) and every day in the range counts. Header row is fine, it's skipped automatically.</p>
           <FileImportInput onText={setBulkText} />
           <details style={{ marginBottom: 10 }}>
             <summary style={{ fontSize: 11.5, color: MUTE, cursor: "pointer" }}>Or paste rows directly instead</summary>
@@ -1430,14 +1442,18 @@ function ProducerDays({ data, update }) {
           {form.dateTBD ? (
             <Field label="Expected timing (optional)"><input style={inputStyle} value={form.dateNote || ""} onChange={(e) => setForm({ ...form, dateNote: e.target.value })} placeholder="e.g. early November" /></Field>
           ) : (
-            <Field label="Date"><input type="date" style={inputStyle} value={form.date} onChange={(e) => setForm({ ...form, date: e.target.value })} /></Field>
+            <>
+              <Field label="Start date"><input type="date" style={inputStyle} value={form.date} onChange={(e) => setForm({ ...form, date: e.target.value })} /></Field>
+              <Field label="End date (optional, for a multi-day range)"><input type="date" style={inputStyle} value={form.endDate || ""} min={form.date || undefined} onChange={(e) => setForm({ ...form, endDate: e.target.value })} /></Field>
+              {form.date && form.endDate && form.endDate > form.date && <p style={{ fontSize: 11.5, color: GOLD, margin: "-6px 0 10px" }}>Counts as {pdSpan(form)} production days (every day from start to end, inclusive).</p>}
+            </>
           )}
           <Field label="City"><input style={inputStyle} value={form.city} onChange={(e) => setForm({ ...form, city: e.target.value })} /></Field>
           <Field label="State / Province"><input style={inputStyle} value={form.state} onChange={(e) => setForm({ ...form, state: e.target.value })} /></Field>
           <Field label="Country"><input style={inputStyle} value={form.country} onChange={(e) => setForm({ ...form, country: e.target.value })} /></Field>
           <Field label="Location Name"><input style={inputStyle} value={form.location} onChange={(e) => setForm({ ...form, location: e.target.value })} /></Field>
           <Field label="Status"><select style={inputStyle} value={form.status || "Complete"} onChange={(e) => setForm({ ...form, status: e.target.value })}>{EVENT_STATUSES.map((st) => <option key={st}>{st}</option>)}</select></Field>
-          <p style={{ fontSize: 11, color: MUTE, margin: "-6px 0 10px" }}>Only Complete days count toward production days, cities, and countries. Confirmed days count as Upcoming days. Tentative, Postponed, and Cancelled days appear on the calendar only.</p>
+          <p style={{ fontSize: 11, color: MUTE, margin: "-6px 0 10px" }}>Only Complete days count toward production days, cities, and countries (a date range counts every day in it). Confirmed days count as Upcoming days. Tentative, Postponed, and Cancelled days appear on the calendar only.</p>
           <Field label="Production Type"><input style={inputStyle} value={form.type} onChange={(e) => setForm({ ...form, type: e.target.value })} placeholder="Interview, B-roll, Observational..." /></Field>
           <Field label="Notes"><textarea style={inputStyle} value={form.notes} onChange={(e) => setForm({ ...form, notes: e.target.value })} /></Field>
           <button onClick={save} style={{ width: "100%", background: INK, color: "#fff", border: "none", borderRadius: 8, padding: 10, fontSize: 13, marginTop: 6 }}>{editingId ? "Save Changes" : "Save Production Day"}</button>
